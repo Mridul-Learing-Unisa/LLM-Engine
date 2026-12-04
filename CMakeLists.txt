@@ -9,4 +9,4 @@ endif()
 set(CMAKE_CXX_FLAGS_RELEASE "-O3 -mcpu=native")   # full optimisation for your M4
 add_compile_options(-Wall -Wextra)                # show all warnings
 
-add_executable(infer src/main.cpp)      # build a program called "infer"
+add_executable(infer src/main.cpp src/model.cpp)      # build a program called "infer"
