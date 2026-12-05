@@ -8,5 +8,8 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 set(CMAKE_CXX_FLAGS_RELEASE "-O3 -mcpu=native")   # full optimisation for your M4
 add_compile_options(-Wall -Wextra)                # show all warnings
+    # build a program called "infer"
+add_executable(infer src/main.cpp src/model.cpp src/kernels.cpp)
 
-add_executable(infer src/main.cpp src/model.cpp)      # build a program called "infer"
+add_executable(test_kernels tests/test_kernels.cpp src/kernels.cpp)
+target_include_directories(test_kernels PRIVATE src)
