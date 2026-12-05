@@ -8,13 +8,16 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    Config c = read_config(argv[1]);
-    std::cout << "dim:        " << c.dim << '\n'
-              << "hidden_dim: " << c.hidden_dim << '\n'
-              << "n_layers:   " << c.n_layers << '\n'
-              << "n_heads:    " << c.n_heads << '\n'
-              << "n_kv_heads: " << c.n_kv_heads << '\n'
-              << "vocab_size: " << c.vocab_size << '\n'
-              << "seq_len:    " << c.seq_len << '\n';
+    Model model(argv[1]);
+    const Config& c = model.config;
+    std::cout << "dim " << c.dim << ", hidden " << c.hidden_dim
+              << ", layers " << c.n_layers << ", heads " << c.n_heads
+              << ", kv_heads " << c.n_kv_heads << ", vocab " << c.vocab_size
+              << ", seq_len " << c.seq_len << '\n';
+    std::cout << "file: " << model.file_size << " bytes, layout matches\n";
+
+    std::cout << "first 5 embedding values:";
+    for (int i = 0; i < 5; i++) std::cout << ' ' << model.weights.token_embedding[i];
+    std::cout << '\n';
     return 0;
 }
