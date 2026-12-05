@@ -9,6 +9,11 @@
 #include <cstring>
 #include <iostream>
 
+#include "kernels.h"
+#include <algorithm>
+#include <cmath>
+
+
 static void fail(const std::string& msg) {
     std::cerr << "error: " << msg << '\n';
     std::exit(1);
@@ -78,4 +83,82 @@ Model::Model(const std::string& path) {
 Model::~Model() {
     if (data_) munmap(data_, file_size);
     if (fd_ >= 0) close(fd_);
+}
+
+RunState::RunState(const Config& c)
+    : x(c.dim), xb(c.dim), xb2(c.dim),
+      hb(c.hidden_dim), hb2(c.hidden_dim), q(c.dim),
+      att(static_cast<size_t>(c.n_heads) * c.seq_len),
+      logits(c.vocab_size),
+      key_cache(static_cast<size_t>(c.n_layers) * c.seq_len * c.kv_dim()),
+      value_cache(static_cast<size_t>(c.n_layers) * c.seq_len * c.kv_dim()) {}
+
+float* Model::forward(RunState& s, int token, int pos) const {
+    const Config& c = config;
+    const Weights& w = weights;
+    const int dim = c.dim;
+    const int hidden = c.hidden_dim;
+    const int kv_dim = c.kv_dim();
+    const int head_size = c.head_size();
+    const int kv_mul = c.n_heads / c.n_kv_heads;
+    float* x = s.x.data();
+
+    // 1. Look up this token's vector
+    std::memcpy(x, w.token_embedding + static_cast<size_t>(token) * dim, dim * sizeof(float));
+
+    for (int l = 0; l < c.n_layers; l++) {
+        // 2. Attention
+        rmsnorm(s.xb.data(), x, w.rms_att_weight + static_cast<size_t>(l) * dim, dim);
+
+        const size_t layer_off = static_cast<size_t>(l) * c.seq_len * kv_dim;
+        float* k = s.key_cache.data() + layer_off + static_cast<size_t>(pos) * kv_dim;
+        float* v = s.value_cache.data() + layer_off + static_cast<size_t>(pos) * kv_dim;
+
+        matmul(s.q.data(), s.xb.data(), w.wq + static_cast<size_t>(l) * dim * dim, dim, dim);
+        matmul(k, s.xb.data(), w.wk + static_cast<size_t>(l) * kv_dim * dim, dim, kv_dim);
+        matmul(v, s.xb.data(), w.wv + static_cast<size_t>(l) * kv_dim * dim, dim, kv_dim);
+
+        for (int h = 0; h < c.n_heads; h++) rope(s.q.data() + h * head_size, head_size, pos);
+        for (int h = 0; h < c.n_kv_heads; h++) rope(k + h * head_size, head_size, pos);
+
+        for (int h = 0; h < c.n_heads; h++) {
+            const float* q = s.q.data() + h * head_size;
+            float* att = s.att.data() + static_cast<size_t>(h) * c.seq_len;
+            const int kv_h = h / kv_mul;
+
+            for (int t = 0; t <= pos; t++) {
+                const float* kt = s.key_cache.data() + layer_off +
+                                  static_cast<size_t>(t) * kv_dim + kv_h * head_size;
+                float score = 0.0f;
+                for (int i = 0; i < head_size; i++) score += q[i] * kt[i];
+                att[t] = score / std::sqrt(static_cast<float>(head_size));
+            }
+            softmax(att, pos + 1);
+
+            float* out = s.xb.data() + h * head_size;
+            std::fill(out, out + head_size, 0.0f);
+            for (int t = 0; t <= pos; t++) {
+                const float* vt = s.value_cache.data() + layer_off +
+                                  static_cast<size_t>(t) * kv_dim + kv_h * head_size;
+                for (int i = 0; i < head_size; i++) out[i] += att[t] * vt[i];
+            }
+        }
+
+        matmul(s.xb2.data(), s.xb.data(), w.wo + static_cast<size_t>(l) * dim * dim, dim, dim);
+        for (int i = 0; i < dim; i++) x[i] += s.xb2[i];
+
+        // 3. MLP
+        rmsnorm(s.xb.data(), x, w.rms_ffn_weight + static_cast<size_t>(l) * dim, dim);
+        matmul(s.hb.data(), s.xb.data(), w.w1 + static_cast<size_t>(l) * hidden * dim, dim, hidden);
+        matmul(s.hb2.data(), s.xb.data(), w.w3 + static_cast<size_t>(l) * hidden * dim, dim, hidden);
+        silu(s.hb.data(), hidden);
+        for (int i = 0; i < hidden; i++) s.hb[i] *= s.hb2[i];
+        matmul(s.xb.data(), s.hb.data(), w.w2 + static_cast<size_t>(l) * dim * hidden, hidden, dim);
+        for (int i = 0; i < dim; i++) x[i] += s.xb[i];
+    }
+
+    // 4. Final norm, then a score for every token in the vocabulary
+    rmsnorm(x, x, w.rms_final_weight, dim);
+    matmul(s.logits.data(), x, w.wcls, dim, c.vocab_size);
+    return s.logits.data();
 }
