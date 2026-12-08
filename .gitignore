@@ -1,4 +1,7 @@
 build/
+build-tsan/
 models/
 *.bin
 .DS_Store
+.venv/
+__pycache__/

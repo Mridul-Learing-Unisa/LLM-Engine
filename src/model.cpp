@@ -1,18 +1,17 @@
 #include "model.h"
 
+#include "kernels.h"
+
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
-
-#include "kernels.h"
-#include <algorithm>
-#include <cmath>
-
 
 static void fail(const std::string& msg) {
     std::cerr << "error: " << msg << '\n';
@@ -93,7 +92,18 @@ RunState::RunState(const Config& c)
       key_cache(static_cast<size_t>(c.n_layers) * c.seq_len * c.kv_dim()),
       value_cache(static_cast<size_t>(c.n_layers) * c.seq_len * c.kv_dim()) {}
 
-float* Model::forward(RunState& s, int token, int pos) const {
+static void pmatmul(ThreadPool& pool, float* out, const float* x, const float* w, int n, int d) {
+    constexpr long kParallelThreshold = 1L << 18;
+    if (static_cast<long>(n) * d < kParallelThreshold) {
+        matmul_rows(out, x, w, n, 0, d);
+        return;
+    }
+    const int chunk = std::max(16, d / (pool.size() * 4));
+    pool.parallel_for(d, [=](int begin, int end) { matmul_rows(out, x, w, n, begin, end); }, chunk);
+    
+}
+
+float* Model::forward(RunState& s, int token, int pos, ThreadPool& pool) const {
     const Config& c = config;
     const Weights& w = weights;
     const int dim = c.dim;
@@ -114,9 +124,9 @@ float* Model::forward(RunState& s, int token, int pos) const {
         float* k = s.key_cache.data() + layer_off + static_cast<size_t>(pos) * kv_dim;
         float* v = s.value_cache.data() + layer_off + static_cast<size_t>(pos) * kv_dim;
 
-        matmul(s.q.data(), s.xb.data(), w.wq + static_cast<size_t>(l) * dim * dim, dim, dim);
-        matmul(k, s.xb.data(), w.wk + static_cast<size_t>(l) * kv_dim * dim, dim, kv_dim);
-        matmul(v, s.xb.data(), w.wv + static_cast<size_t>(l) * kv_dim * dim, dim, kv_dim);
+        pmatmul(pool, s.q.data(), s.xb.data(), w.wq + static_cast<size_t>(l) * dim * dim, dim, dim);
+        pmatmul(pool, k, s.xb.data(), w.wk + static_cast<size_t>(l) * kv_dim * dim, dim, kv_dim);
+        pmatmul(pool, v, s.xb.data(), w.wv + static_cast<size_t>(l) * kv_dim * dim, dim, kv_dim);
 
         for (int h = 0; h < c.n_heads; h++) rope(s.q.data() + h * head_size, head_size, pos);
         for (int h = 0; h < c.n_kv_heads; h++) rope(k + h * head_size, head_size, pos);
@@ -144,21 +154,21 @@ float* Model::forward(RunState& s, int token, int pos) const {
             }
         }
 
-        matmul(s.xb2.data(), s.xb.data(), w.wo + static_cast<size_t>(l) * dim * dim, dim, dim);
+        pmatmul(pool, s.xb2.data(), s.xb.data(), w.wo + static_cast<size_t>(l) * dim * dim, dim, dim);
         for (int i = 0; i < dim; i++) x[i] += s.xb2[i];
 
         // 3. MLP
         rmsnorm(s.xb.data(), x, w.rms_ffn_weight + static_cast<size_t>(l) * dim, dim);
-        matmul(s.hb.data(), s.xb.data(), w.w1 + static_cast<size_t>(l) * hidden * dim, dim, hidden);
-        matmul(s.hb2.data(), s.xb.data(), w.w3 + static_cast<size_t>(l) * hidden * dim, dim, hidden);
+        pmatmul(pool, s.hb.data(), s.xb.data(), w.w1 + static_cast<size_t>(l) * hidden * dim, dim, hidden);
+        pmatmul(pool, s.hb2.data(), s.xb.data(), w.w3 + static_cast<size_t>(l) * hidden * dim, dim, hidden);
         silu(s.hb.data(), hidden);
         for (int i = 0; i < hidden; i++) s.hb[i] *= s.hb2[i];
-        matmul(s.xb.data(), s.hb.data(), w.w2 + static_cast<size_t>(l) * dim * hidden, hidden, dim);
+        pmatmul(pool, s.xb.data(), s.hb.data(), w.w2 + static_cast<size_t>(l) * dim * hidden, hidden, dim);
         for (int i = 0; i < dim; i++) x[i] += s.xb[i];
     }
 
     // 4. Final norm, then a score for every token in the vocabulary
     rmsnorm(x, x, w.rms_final_weight, dim);
-    matmul(s.logits.data(), x, w.wcls, dim, c.vocab_size);
+    pmatmul(pool, s.logits.data(), x, w.wcls, dim, c.vocab_size);
     return s.logits.data();
 }

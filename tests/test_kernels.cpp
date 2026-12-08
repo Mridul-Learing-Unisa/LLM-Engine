@@ -1,4 +1,5 @@
 #include "kernels.h"
+#include "thread_pool.h"
 
 #include <cmath>
 #include <cstdio>
@@ -67,6 +68,19 @@ int main() {
         float x[3] = {0.0f, 1.0f, -1.0f};
         silu(x, 3);
         check("silu", close(x[0], 0.0f) && close(x[1], 0.7310586f) && close(x[2], -0.2689414f));
+    }
+    {
+        ThreadPool pool(4);
+        std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+        const int n = 2048, d = 1000;
+        std::vector<float> w(static_cast<size_t>(n) * d), x(n), a(d), b(d);
+        for (auto& v : w) v = dist(rng);
+        for (auto& v : x) v = dist(rng);
+        matmul(a.data(), x.data(), w.data(), n, d);
+        pool.parallel_for(d, [&](int begin, int end) {
+            matmul_rows(b.data(), x.data(), w.data(), n, begin, end);
+        });
+        check("threaded matmul matches exactly", a == b);
     }
 
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);

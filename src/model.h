@@ -1,4 +1,6 @@
 #pragma once
+#include "thread_pool.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -34,14 +36,14 @@ struct Weights {
 };
 
 struct RunState {
-    std::vector<float> x;            // [dim] the token's current vector
-    std::vector<float> xb;           // [dim] scratch
-    std::vector<float> xb2;          // [dim] scratch
+    std::vector<float> x;            // [dim]        the token's current vector
+    std::vector<float> xb;           // [dim]        scratch
+    std::vector<float> xb2;          // [dim]        scratch
     std::vector<float> hb;           // [hidden_dim] MLP scratch
     std::vector<float> hb2;          // [hidden_dim] MLP scratch
-    std::vector<float> q;            // [dim] query for this position
+    std::vector<float> q;            // [dim]        query for this position
     std::vector<float> att;          // [n_heads, seq_len] attention scores
-    std::vector<float> logits;       // [vocab] final scores
+    std::vector<float> logits;       // [vocab]      final scores
     std::vector<float> key_cache;    // [n_layers, seq_len, kv_dim]
     std::vector<float> value_cache;  // [n_layers, seq_len, kv_dim]
 
@@ -50,11 +52,12 @@ struct RunState {
 
 class Model {
 public:
-    float* forward(RunState& s, int token, int pos) const;
     explicit Model(const std::string& path);
     ~Model();
     Model(const Model&) = delete;
     Model& operator=(const Model&) = delete;
+
+    float* forward(RunState& s, int token, int pos, ThreadPool& pool) const;
 
     Config config{};
     Weights weights{};
